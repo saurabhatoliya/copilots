@@ -320,7 +320,7 @@ async def _openai_stream(
     system_prompt: Optional[str],
 ) -> AsyncGenerator[str, None]:
     """Stream from OpenAI API."""
-        from openai import AsyncOpenAI
+    from openai import AsyncOpenAI
 
     # Auto-detect Groq free API keys
     is_groq = settings.OPENAI_API_KEY.strip().startswith("gsk_")
