@@ -320,19 +320,24 @@ async def _openai_stream(
     system_prompt: Optional[str],
 ) -> AsyncGenerator[str, None]:
     """Stream from OpenAI API."""
-    from openai import AsyncOpenAI
+        from openai import AsyncOpenAI
 
-    client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY)
+    # Auto-detect Groq free API keys
+    is_groq = settings.OPENAI_API_KEY.strip().startswith("gsk_")
+    base_url = "https://api.groq.com/openai/v1" if is_groq else None
+
+    client = AsyncOpenAI(api_key=settings.OPENAI_API_KEY, base_url=base_url)
 
     openai_messages = []
     if system_prompt:
         openai_messages.append({"role": "system", "content": system_prompt})
     openai_messages.extend(messages_payload)
 
-    # Map Claude model names to OpenAI equivalents; use gpt-4o for vision
-    openai_model = model
-    if "claude" in model.lower():
-        openai_model = "gpt-4o-mini"
+    # Auto-map Groq model vs OpenAI model
+    if is_groq:
+        openai_model = "llama-3.3-70b-versatile"
+    else:
+        openai_model = model
 
     # If any user message has image_url parts, upgrade to gpt-4o (vision capable)
     has_images = any(
