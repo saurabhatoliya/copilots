@@ -335,7 +335,7 @@ async def _openai_stream(
 
     # Auto-map Groq model vs OpenAI model
     if is_groq:
-        openai_model = "llama-3.3-70b-versatile"
+        openai_model = "openai/gpt-oss-120b"
     else:
         openai_model = model
 
