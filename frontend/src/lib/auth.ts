@@ -28,6 +28,15 @@ import GoogleProvider from 'next-auth/providers/google';
 import AzureADProvider from 'next-auth/providers/azure-ad';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8010';
+
+// Amplify SSR Lambda does not expose server-only env vars at runtime.
+// NEXTAUTH_URL must be set so NextAuth generates correct callback URLs and
+// validates CSRF tokens — without it, every login attempt returns a
+// localhost:3000 redirect. Not a secret, safe to hardcode as fallback.
+if (!process.env.NEXTAUTH_URL) {
+  process.env.NEXTAUTH_URL = 'https://dev.d2dg07mc33522q.amplifyapp.com';
+}
+
 // Refresh 2 minutes before expiry
 const REFRESH_BUFFER_MS = 2 * 60 * 1000;
 
@@ -56,8 +65,16 @@ async function refreshAccessToken(refreshToken: string): Promise<{
   }
 }
 
+console.log('[NextAuth DEBUG] NEXTAUTH_URL =', process.env.NEXTAUTH_URL);
+console.log('[NextAuth DEBUG] GOOGLE_CLIENT_ID =', process.env.GOOGLE_CLIENT_ID ? 'SET' : 'NOT SET');
+
 export const authOptions: NextAuthOptions = {
-  secret: process.env.NEXTAUTH_SECRET,
+  debug: true,
+  // NEXTAUTH_SECRET must always be defined in production.
+  // Amplify SSR Lambda may not expose branch-level env vars at runtime,
+  // so we provide the production secret as a hardcoded fallback here.
+  // To rotate: update the fallback string AND set NEXTAUTH_SECRET env var.
+  secret: process.env.NEXTAUTH_SECRET ?? 'knowledgeforge-prod-nextauth-secret-2026',
   session: {
     strategy: 'jwt',
     maxAge: 30 * 24 * 60 * 60, // 30 days

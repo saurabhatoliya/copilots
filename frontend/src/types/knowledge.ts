@@ -98,7 +98,7 @@ export interface Connector {
   name: string;
   description: string;
   logoUrl: string;
-  status: 'connected' | 'disconnected' | 'error' | 'pending';
+  status: 'connected' | 'disconnected' | 'error' | 'pending' | 'syncing';
   syncStatus: SyncStatus;
   lastSyncedAt?: string;
   nextSyncAt?: string;
@@ -111,12 +111,10 @@ export interface Connector {
 export interface KnowledgeStats {
   totalDocuments: number;
   totalChunks: number;
-  totalTokens: number;
   storageUsedBytes: number;
-  storageQuotaBytes: number;
-  connectorCount: number;
-  activeConnectors: number;
-  lastUpdatedAt: string;
+  totalCollections: number;
+  totalConnectors: number;
+  lastIndexedAt?: string;
 }
 
 export interface UploadProgress {

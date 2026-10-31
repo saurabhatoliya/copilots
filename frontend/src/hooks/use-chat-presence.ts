@@ -8,7 +8,17 @@ export interface TypingEvent {
   is_typing: boolean;
 }
 
-const WS_BASE = process.env.NEXT_PUBLIC_WS_URL ?? 'ws://localhost:8000';
+function getWsBase(): string {
+  const envUrl = process.env.NEXT_PUBLIC_WS_URL;
+  if (typeof window !== 'undefined') {
+    const isHttps = window.location.protocol === 'https:';
+    if (envUrl) {
+      return isHttps ? envUrl.replace(/^ws:\/\//, 'wss://') : envUrl;
+    }
+    return `${isHttps ? 'wss' : 'ws'}://${window.location.host}`;
+  }
+  return envUrl ?? 'ws://localhost:8000';
+}
 
 /**
  * Connect to a chat conversation's presence channel.
@@ -27,7 +37,7 @@ export function useChatPresence(conversationId: string | null) {
     const token = (session as any)?.accessToken;
     if (!token) return;
 
-    const url = `${WS_BASE}/ws/chat/${encodeURIComponent(conversationId)}?token=${encodeURIComponent(token)}`;
+    const url = `${getWsBase()}/ws/chat/${encodeURIComponent(conversationId)}?token=${encodeURIComponent(token)}`;
     const ws = new WebSocket(url);
     wsRef.current = ws;
 

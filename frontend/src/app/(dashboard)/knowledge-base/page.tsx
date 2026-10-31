@@ -1,13 +1,17 @@
 'use client';
 
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { Suspense, useState, useRef, useEffect, useCallback } from 'react';
 import { useSession } from 'next-auth/react';
+import { useSearchParams } from 'next/navigation';
 import { authFetch } from '@/lib/api/token';
+import { GlobalFileDropOverlay } from '@/components/knowledge/GlobalFileDropOverlay';
+import { useGlobalFileDrop } from '@/hooks/useGlobalFileDrop';
+import { uploadKnowledgeFiles } from '@/lib/knowledge-upload';
 import {
   Upload, FileText, Database, Link2, Plus, CheckCircle2, AlertCircle,
   Loader2, RefreshCw, Trash2, ChevronRight, FileCode2,
   FileImage, File, Clock, HardDrive, Layers, Zap, Cloud, X,
-  ExternalLink, Copy, Check, ChevronDown, ChevronUp, Plug,
+  ExternalLink, Copy, Check, ChevronDown, ChevronUp, Plug, Globe,
 } from 'lucide-react';
 
 /* ─── Types ─────────────────────────────────────────────── */
@@ -29,11 +33,12 @@ interface Connector {
 interface Document {
   id: string;
   name: string;
-  type: 'pdf' | 'docx' | 'xlsx' | 'md' | 'code' | 'image' | 'other';
+  type: string;
   size: string;
   uploadedAt: string;
   status: 'indexed' | 'processing' | 'failed';
   source: string;
+  connectorType?: string;
 }
 
 interface Step {
@@ -137,7 +142,7 @@ const CONNECTOR_CONFIGS: Record<string, ConnectorConfig> = {
       {
         title: 'Add Authorized Redirect URI',
         description: 'In the OAuth client settings, add the following redirect URI:',
-        code: 'http://localhost:8010/auth/oauth/google-drive/callback',
+        code: `${process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3001'}/api/backend/knowledge/connectors/oauth/google/callback`,
       },
       {
         title: 'Copy credentials and connect',
@@ -215,7 +220,7 @@ const CONNECTOR_CONFIGS: Record<string, ConnectorConfig> = {
     docsUrl: 'https://docs.github.com/en/rest',
     fields: [
       { key: 'access_token', label: 'Personal Access Token', placeholder: 'ghp_...', type: 'password' },
-      { key: 'org_or_user', label: 'Organization or Username', placeholder: 'your-org' },
+      { key: 'org_or_user', label: 'Organization or Username (optional)', placeholder: 'your-org or username — leave blank to sync all repos' },
       { key: 'repos', label: 'Repositories (comma-separated, optional)', placeholder: 'repo1, repo2' },
     ],
     steps: [
@@ -330,7 +335,7 @@ const CONNECTOR_CONFIGS: Record<string, ConnectorConfig> = {
       {
         title: 'Add Callback URL',
         description: 'In the Connected App OAuth settings, add this callback URL:',
-        code: 'http://localhost:8010/auth/oauth/salesforce/callback',
+        code: `${process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8010'}/auth/oauth/salesforce/callback`,
       },
       {
         title: 'Get Consumer Key and Secret',
@@ -367,7 +372,7 @@ const CONNECTOR_CONFIGS: Record<string, ConnectorConfig> = {
       {
         title: 'Add Authorized Redirect URI',
         description: 'Add the following redirect URI to your OAuth client:',
-        code: 'http://localhost:8010/auth/oauth/gmail/callback',
+        code: `${process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3001'}/api/backend/knowledge/connectors/oauth/google/callback`,
       },
       {
         title: 'Enter credentials and connect',
@@ -382,21 +387,28 @@ const CONNECTORS: Connector[] = [
   { id: '1', name: 'Google Drive', icon: <GoogleDriveIcon />, color: 'text-white', bgColor: 'bg-blue-600', docs: 0, status: 'disconnected', lastSync: 'Not connected', description: 'Sync files & folders', category: 'Storage' },
   { id: '2', name: 'Confluence', icon: <ConfluenceIcon />, color: 'text-white', bgColor: 'bg-blue-500', docs: 0, status: 'disconnected', lastSync: 'Not connected', description: 'Sync pages & spaces', category: 'Wiki' },
   { id: '3', name: 'Slack', icon: <SlackIcon />, color: 'text-white', bgColor: 'bg-purple-600', docs: 0, status: 'disconnected', lastSync: 'Not connected', description: 'Sync channels & messages', category: 'Communication' },
-  { id: '4', name: 'GitHub', icon: <GitHubIcon />, color: 'text-white', bgColor: 'bg-gray-900', docs: 0, status: 'disconnected', lastSync: 'Not connected', description: 'Sync repos & wikis', category: 'Development' },
+  { id: '4', name: 'GitHub', icon: <GitHubIcon />, color: 'text-white', bgColor: 'bg-white dark:bg-gray-900', docs: 0, status: 'disconnected', lastSync: 'Not connected', description: 'Sync repos & wikis', category: 'Development' },
   { id: '5', name: 'Notion', icon: <NotionIcon />, color: 'text-black', bgColor: 'bg-white border border-gray-200', docs: 0, status: 'disconnected', lastSync: 'Not connected', description: 'Sync pages & databases', category: 'Wiki' },
   { id: '6', name: 'Jira', icon: <JiraIcon />, color: 'text-white', bgColor: 'bg-blue-700', docs: 0, status: 'disconnected', lastSync: 'Not connected', description: 'Sync issues & projects', category: 'Project Management' },
   { id: '7', name: 'Salesforce', icon: <SalesforceIcon />, color: 'text-white', bgColor: 'bg-sky-500', docs: 0, status: 'disconnected', lastSync: 'Not connected', description: 'Sync CRM records', category: 'CRM' },
   { id: '8', name: 'Gmail', icon: <GmailIcon />, color: 'text-white', bgColor: 'bg-red-600', docs: 0, status: 'disconnected', lastSync: 'Not connected', description: 'Sync emails & threads', category: 'Communication' },
 ];
 
-const FILE_ICONS: Record<Document['type'], React.ElementType> = {
+const FILE_ICONS: Record<string, React.ElementType> = {
   pdf: FileText, docx: FileText, xlsx: Database, md: FileCode2,
   code: FileCode2, image: FileImage, other: File,
+  // connector types → generic icons
+  google_drive: Cloud, gmail: FileText, github: FileCode2,
+  confluence: FileText, notion: FileText, slack: FileText,
+  jira: Database, salesforce: Database, web: Globe, web_crawler: Globe,
 };
-const FILE_COLORS: Record<Document['type'], string> = {
+const FILE_COLORS: Record<string, string> = {
   pdf: 'text-red-400', docx: 'text-blue-400', xlsx: 'text-green-400',
   md: 'text-surface-500 dark:text-gray-400', code: 'text-purple-400',
   image: 'text-orange-400', other: 'text-surface-400 dark:text-gray-500',
+  google_drive: 'text-blue-400', gmail: 'text-red-400', github: 'text-purple-400',
+  confluence: 'text-blue-300', notion: 'text-gray-300', slack: 'text-green-400',
+  jira: 'text-blue-400', salesforce: 'text-sky-400', web: 'text-indigo-400', web_crawler: 'text-indigo-400',
 };
 const STATUS_CONFIG = {
   indexed: { label: 'Indexed', color: 'text-emerald-400 bg-emerald-900/40', icon: CheckCircle2 },
@@ -411,6 +423,28 @@ const CONNECTOR_STATUS: Record<ConnectorStatus, { dot: string; label: string }> 
   connecting: { dot: 'bg-blue-500 animate-pulse', label: 'Connecting' },
 };
 
+const CONNECTOR_NAME_TO_TYPE: Record<string, string> = {
+  'Google Drive': 'google_drive',
+  'Confluence': 'confluence',
+  'Slack': 'slack',
+  'GitHub': 'github',
+  'Notion': 'notion',
+  'Jira': 'jira',
+  'Salesforce': 'salesforce',
+  'Gmail': 'gmail',
+};
+
+const CONNECTOR_TYPE_TO_NAME: Record<string, string> = {
+  google_drive: 'Google Drive',
+  confluence: 'Confluence',
+  slack: 'Slack',
+  github: 'GitHub',
+  notion: 'Notion',
+  jira: 'Jira',
+  salesforce: 'Salesforce',
+  gmail: 'Gmail',
+};
+
 /* ─── CopyButton ─────────────────────────────────────────── */
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -420,7 +454,7 @@ function CopyButton({ text }: { text: string }) {
     setTimeout(() => setCopied(false), 2000);
   };
   return (
-    <button onClick={copy} className="absolute top-2 right-2 p-1 rounded bg-gray-700 hover:bg-gray-600 text-gray-300 transition-colors">
+    <button onClick={copy} className="absolute top-2 right-2 p-1 rounded bg-surface-200 dark:bg-gray-700 hover:bg-gray-600 text-surface-700 dark:text-gray-300 transition-colors">
       {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
     </button>
   );
@@ -442,7 +476,9 @@ function ConnectorModal({
   const [connecting, setConnecting] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
-  const isConnected = connector.status === 'synced' || connector.status === 'syncing';
+  const wasConnected = connector.status === 'synced' || connector.status === 'syncing' || connector.status === 'error';
+  // Always show credential fields — either first-time connect or reconnect to update token
+  const isConnected = false;
 
   const validate = () => {
     const errs: Record<string, string> = {};
@@ -467,23 +503,23 @@ function ConnectorModal({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border border-gray-700 bg-gray-900 shadow-2xl">
+      <div className="relative w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border border-surface-200 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-2xl">
         {/* Header */}
-        <div className="sticky top-0 z-10 flex items-center justify-between gap-4 border-b border-gray-800 bg-gray-900 px-6 py-4">
+        <div className="sticky top-0 z-10 flex items-center justify-between gap-4 border-b border-surface-200 dark:border-gray-800 bg-white dark:bg-gray-900 px-6 py-4">
           <div className="flex items-center gap-3">
             <div className={`flex h-10 w-10 items-center justify-center rounded-xl ${connector.bgColor}`}>
               {connector.icon}
             </div>
             <div>
-              <h2 className="text-base font-bold text-white">Connect {connector.name}</h2>
+              <h2 className="text-base font-bold text-surface-900 dark:text-white">Connect {connector.name}</h2>
               <div className="flex items-center gap-2 mt-0.5">
-                <span className="text-xs text-gray-400">{config.authType}</span>
-                <span className="text-gray-600">·</span>
-                <span className="text-xs text-gray-500">{connector.category}</span>
+                <span className="text-xs text-surface-600 dark:text-gray-400">{config.authType}</span>
+                <span className="text-surface-500 dark:text-gray-600">·</span>
+                <span className="text-xs text-surface-500 dark:text-gray-500">{connector.category}</span>
               </div>
             </div>
           </div>
-          <button onClick={onClose} className="rounded-lg p-1.5 text-gray-400 hover:text-white hover:bg-gray-800 transition-colors">
+          <button onClick={onClose} className="rounded-lg p-1.5 text-surface-600 dark:text-gray-400 hover:text-white hover:bg-surface-100 dark:bg-gray-800 transition-colors">
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -491,7 +527,7 @@ function ConnectorModal({
         <div className="p-6 space-y-6">
           {/* Steps */}
           <div>
-            <h3 className="text-sm font-semibold text-white mb-3 flex items-center gap-2">
+            <h3 className="text-sm font-semibold text-surface-900 dark:text-white mb-3 flex items-center gap-2">
               <span className="flex h-5 w-5 items-center justify-center rounded-full bg-indigo-600 text-[10px] font-bold text-white">
                 {config.steps.length}
               </span>
@@ -499,24 +535,24 @@ function ConnectorModal({
             </h3>
             <div className="space-y-2">
               {config.steps.map((step, i) => (
-                <div key={i} className={`rounded-xl border transition-all ${expandedStep === i ? 'border-indigo-500/50 bg-indigo-950/30' : 'border-gray-800 bg-gray-800/40 hover:border-gray-700'}`}>
+                <div key={i} className={`rounded-xl border transition-all ${expandedStep === i ? 'border-indigo-500/50 bg-indigo-950/30' : 'border-surface-200 dark:border-gray-800 bg-surface-100/40 dark:bg-gray-800/40 hover:border-surface-200 dark:border-gray-700'}`}>
                   <button
                     className="w-full flex items-center gap-3 px-4 py-3 text-left"
                     onClick={() => setExpandedStep(expandedStep === i ? -1 : i)}
                   >
-                    <span className={`flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full text-xs font-bold transition-colors ${expandedStep === i ? 'bg-indigo-600 text-white' : 'bg-gray-700 text-gray-300'}`}>
+                    <span className={`flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full text-xs font-bold transition-colors ${expandedStep === i ? 'bg-indigo-600 text-white' : 'bg-surface-200 dark:bg-gray-700 text-surface-700 dark:text-gray-300'}`}>
                       {i + 1}
                     </span>
-                    <span className={`flex-1 text-sm font-medium ${expandedStep === i ? 'text-white' : 'text-gray-300'}`}>{step.title}</span>
+                    <span className={`flex-1 text-sm font-medium ${expandedStep === i ? 'text-white' : 'text-surface-700 dark:text-gray-300'}`}>{step.title}</span>
                     {expandedStep === i
-                      ? <ChevronUp className="h-4 w-4 text-gray-400 flex-shrink-0" />
-                      : <ChevronDown className="h-4 w-4 text-gray-500 flex-shrink-0" />}
+                      ? <ChevronUp className="h-4 w-4 text-surface-600 dark:text-gray-400 flex-shrink-0" />
+                      : <ChevronDown className="h-4 w-4 text-surface-500 dark:text-gray-500 flex-shrink-0" />}
                   </button>
                   {expandedStep === i && (
                     <div className="px-4 pb-4 space-y-3">
-                      <p className="text-sm text-gray-400 leading-relaxed">{step.description}</p>
+                      <p className="text-sm text-surface-600 dark:text-gray-400 leading-relaxed">{step.description}</p>
                       {step.code && (
-                        <div className="relative rounded-lg bg-gray-950 border border-gray-700 p-3 pr-10">
+                        <div className="relative rounded-lg bg-surface-50 dark:bg-gray-950 border border-surface-200 dark:border-gray-700 p-3 pr-10">
                           <pre className="text-xs text-emerald-400 font-mono whitespace-pre-wrap">{step.code}</pre>
                           <CopyButton text={step.code} />
                         </div>
@@ -542,11 +578,11 @@ function ConnectorModal({
           {/* Fields */}
           {!isConnected && (
             <div>
-              <h3 className="text-sm font-semibold text-white mb-3">Connection Details</h3>
+              <h3 className="text-sm font-semibold text-surface-900 dark:text-white mb-3">Connection Details</h3>
               <div className="space-y-3">
                 {config.fields.map(field => (
                   <div key={field.key}>
-                    <label className="block text-xs font-medium text-gray-400 mb-1">{field.label}</label>
+                    <label className="block text-xs font-medium text-surface-600 dark:text-gray-400 mb-1">{field.label}</label>
                     <input
                       type={field.type ?? 'text'}
                       placeholder={field.placeholder}
@@ -555,10 +591,10 @@ function ConnectorModal({
                         setFields(prev => ({ ...prev, [field.key]: e.target.value }));
                         setErrors(prev => ({ ...prev, [field.key]: '' }));
                       }}
-                      className={`w-full rounded-lg border px-3 py-2 text-sm bg-gray-800 text-white placeholder-gray-500 outline-none transition-colors focus:ring-1 ${
+                      className={`w-full rounded-lg border px-3 py-2 text-sm bg-surface-100 dark:bg-gray-800 text-surface-900 dark:text-white placeholder-gray-500 outline-none transition-colors focus:ring-1 ${
                         errors[field.key]
                           ? 'border-red-500 focus:ring-red-500'
-                          : 'border-gray-700 focus:border-indigo-500 focus:ring-indigo-500'
+                          : 'border-surface-200 dark:border-gray-700 focus:border-indigo-500 focus:ring-indigo-500'
                       }`}
                     />
                     {errors[field.key] && (
@@ -577,18 +613,18 @@ function ConnectorModal({
               <CheckCircle2 className="h-5 w-5 text-emerald-400 flex-shrink-0" />
               <div>
                 <p className="text-sm font-semibold text-emerald-400">Connected successfully</p>
-                <p className="text-xs text-gray-400 mt-0.5">This connector is active and syncing in real-time.</p>
+                <p className="text-xs text-surface-600 dark:text-gray-400 mt-0.5">This connector is active and syncing in real-time.</p>
               </div>
             </div>
           )}
 
           {/* Footer */}
-          <div className="flex items-center justify-between gap-3 pt-2 border-t border-gray-800">
+          <div className="flex items-center justify-between gap-3 pt-2 border-t border-surface-200 dark:border-gray-800">
             <a
               href={config.docsUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 text-xs text-gray-500 hover:text-gray-300 transition-colors"
+              className="inline-flex items-center gap-1.5 text-xs text-surface-500 dark:text-gray-500 hover:text-surface-700 dark:text-gray-300 transition-colors"
             >
               <ExternalLink className="h-3.5 w-3.5" />
               View API Docs
@@ -596,31 +632,23 @@ function ConnectorModal({
             <div className="flex items-center gap-2">
               <button
                 onClick={onClose}
-                className="rounded-lg border border-gray-700 px-4 py-2 text-sm font-medium text-gray-300 hover:bg-gray-800 transition-colors"
+                className="rounded-lg border border-surface-200 dark:border-gray-700 px-4 py-2 text-sm font-medium text-surface-700 dark:text-gray-300 hover:bg-surface-100 dark:bg-gray-800 transition-colors"
               >
                 Cancel
               </button>
-              {!isConnected && (
-                <button
-                  onClick={handleConnect}
-                  disabled={connecting}
-                  className="flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-60 transition-colors"
-                >
-                  {connecting ? (
-                    <><Loader2 className="h-4 w-4 animate-spin" />Connecting...</>
-                  ) : (
-                    <><Plug className="h-4 w-4" />Connect</>
-                  )}
-                </button>
-              )}
-              {isConnected && (
-                <button
-                  onClick={onClose}
-                  className="flex items-center gap-2 rounded-lg bg-emerald-600 px-5 py-2 text-sm font-semibold text-white hover:bg-emerald-500 transition-colors"
-                >
-                  <CheckCircle2 className="h-4 w-4" />Done
-                </button>
-              )}
+              <button
+                onClick={handleConnect}
+                disabled={connecting}
+                className="flex items-center gap-2 rounded-lg bg-indigo-600 px-5 py-2 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-60 transition-colors"
+              >
+                {connecting ? (
+                  <><Loader2 className="h-4 w-4 animate-spin" />Connecting...</>
+                ) : wasConnected ? (
+                  <><RefreshCw className="h-4 w-4" />Reconnect</>
+                ) : (
+                  <><Plug className="h-4 w-4" />Connect</>
+                )}
+              </button>
             </div>
           </div>
         </div>
@@ -643,37 +671,37 @@ function ConnectorsPanel({
   return (
     <div className="fixed inset-0 z-40 flex justify-end">
       <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative w-full max-w-sm h-full bg-gray-900 border-l border-gray-800 shadow-2xl overflow-y-auto">
-        <div className="sticky top-0 z-10 flex items-center justify-between px-5 py-4 border-b border-gray-800 bg-gray-900">
+      <div className="relative w-full max-w-sm h-full bg-white dark:bg-gray-900 border-l border-surface-200 dark:border-gray-800 shadow-2xl overflow-y-auto">
+        <div className="sticky top-0 z-10 flex items-center justify-between px-5 py-4 border-b border-surface-200 dark:border-gray-800 bg-white dark:bg-gray-900">
           <div>
-            <h2 className="text-sm font-bold text-white">All Connectors</h2>
-            <p className="text-xs text-gray-400 mt-0.5">{connectors.length} available</p>
+            <h2 className="text-sm font-bold text-surface-900 dark:text-white">All Connectors</h2>
+            <p className="text-xs text-surface-600 dark:text-gray-400 mt-0.5">{connectors.length} available</p>
           </div>
-          <button onClick={onClose} className="rounded-lg p-1.5 text-gray-400 hover:text-white hover:bg-gray-800 transition-colors">
+          <button onClick={onClose} className="rounded-lg p-1.5 text-surface-600 dark:text-gray-400 hover:text-white hover:bg-surface-100 dark:bg-gray-800 transition-colors">
             <X className="h-5 w-5" />
           </button>
         </div>
         <div className="p-4 space-y-5">
           {categories.map(cat => (
             <div key={cat}>
-              <p className="text-[10px] font-bold uppercase tracking-widest text-gray-500 mb-2 px-1">{cat}</p>
+              <p className="text-[10px] font-bold uppercase tracking-widest text-surface-500 dark:text-gray-500 mb-2 px-1">{cat}</p>
               <div className="space-y-2">
                 {connectors.filter(c => c.category === cat).map(c => (
                   <button
                     key={c.id}
                     onClick={() => { onClose(); onCardClick(c); }}
-                    className="w-full flex items-center gap-3 rounded-xl border border-gray-800 bg-gray-800/40 px-4 py-3 hover:border-indigo-500/50 hover:bg-indigo-950/20 transition-all text-left"
+                    className="w-full flex items-center gap-3 rounded-xl border border-surface-200 dark:border-gray-800 bg-surface-100/40 dark:bg-gray-800/40 px-4 py-3 hover:border-indigo-500/50 hover:bg-indigo-950/20 transition-all text-left"
                   >
                     <div className={`flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg ${c.bgColor}`}>
                       {c.icon}
                     </div>
                     <div className="flex-1 min-w-0">
-                      <p className="text-sm font-semibold text-white">{c.name}</p>
-                      <p className="text-xs text-gray-400 truncate">{c.description}</p>
+                      <p className="text-sm font-semibold text-surface-900 dark:text-white">{c.name}</p>
+                      <p className="text-xs text-surface-600 dark:text-gray-400 truncate">{c.description}</p>
                     </div>
                     <div className="flex items-center gap-1.5 flex-shrink-0">
                       <span className={`h-2 w-2 rounded-full ${CONNECTOR_STATUS[c.status].dot}`} />
-                      <span className="text-[10px] text-gray-500">{CONNECTOR_STATUS[c.status].label}</span>
+                      <span className="text-[10px] text-surface-500 dark:text-gray-500">{CONNECTOR_STATUS[c.status].label}</span>
                     </div>
                   </button>
                 ))}
@@ -686,67 +714,308 @@ function ConnectorsPanel({
   );
 }
 
+/* ─── Source badge helper ────────────────────────────────── */
+const SOURCE_COLORS: Record<string, string> = {
+  'Google Drive': 'text-blue-400 bg-blue-900/30',
+  'Gmail': 'text-red-400 bg-red-900/30',
+  'GitHub': 'text-purple-400 bg-purple-900/30',
+  'Confluence': 'text-blue-300 bg-blue-900/30',
+  'Notion': 'text-gray-300 bg-gray-700/50',
+  'Slack': 'text-green-400 bg-green-900/30',
+  'Jira': 'text-blue-400 bg-blue-900/30',
+  'Salesforce': 'text-sky-400 bg-sky-900/30',
+  'Upload': 'text-indigo-400 bg-indigo-900/30',
+};
+
 /* ─── Main Page ──────────────────────────────────────────── */
-export default function KnowledgeBasePage() {
+function KnowledgeBasePageInner() {
   const { data: session, status } = useSession();
+  const searchParams = useSearchParams();
   const [isDragging, setIsDragging] = useState(false);
   const [uploadingFiles, setUploadingFiles] = useState<string[]>([]);
   const [, setUploadStatus] = useState<Record<string, 'uploading' | 'done' | 'error'>>({});
   const [realDocs, setRealDocs] = useState<Document[]>([]);
   const [totalDocsCount, setTotalDocsCount] = useState(0);
+  const [filteredDocsCount, setFilteredDocsCount] = useState(0);
   const [loadingDocs, setLoadingDocs] = useState(false);
+  const [activeSourceFilter, setActiveSourceFilter] = useState<string>('all');
   const [connectors, setConnectors] = useState<Connector[]>(CONNECTORS);
+  const [connectorBackendIds, setConnectorBackendIds] = useState<Record<string, string>>({});
+  const [connectorsLoaded, setConnectorsLoaded] = useState(false);
+  const [connectorsRefreshKey, setConnectorsRefreshKey] = useState(0);
   const [selectedConnector, setSelectedConnector] = useState<Connector | null>(null);
   const [showConnectorsPanel, setShowConnectorsPanel] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // After Google OAuth callback, force connectors to refresh or show error
+  useEffect(() => {
+    const connected = searchParams?.get('connected');
+    const oauthError = searchParams?.get('oauth_error');
+    if (connected) {
+      setConnectorsRefreshKey(k => k + 1);
+    }
+    if (oauthError) {
+      console.error('[Google OAuth] callback error:', oauthError);
+    }
+    if (connected || oauthError) {
+      // Remove OAuth query params from URL without reload
+      const url = new URL(window.location.href);
+      url.searchParams.delete('connected');
+      url.searchParams.delete('oauth_error');
+      window.history.replaceState({}, '', url.toString());
+    }
+  }, [searchParams]);
+
   const activeConnectors = connectors.filter(c => c.status !== 'disconnected').length;
-  const totalDocs = connectors.reduce((a, c) => a + c.docs, 0) + totalDocsCount;
+  // Keep this aligned with backend totals (count of Document rows for this user).
+  const totalDocs = totalDocsCount;
   const getUser = () => ({ email: session?.user?.email, name: session?.user?.name, image: session?.user?.image });
 
-  useEffect(() => {
+  const fetchDocs = useCallback((sourceFilter = activeSourceFilter) => {
     if (status !== 'authenticated') return;
     setLoadingDocs(true);
-    authFetch('/api/backend/knowledge/documents?pageSize=100', {}, (session as any)?.accessToken, getUser())
+    // Backend enforces pageSize <= 100; using 200 returns 422 and empty UI.
+    const params = new URLSearchParams({ pageSize: '100' });
+    if (sourceFilter !== 'all') params.set('source', sourceFilter);
+    authFetch(`/api/backend/knowledge/documents?${params}`, {}, (session as any)?.accessToken, getUser())
       .then(r => r.ok ? r.json() : null)
       .then(data => {
         if (data?.items) {
-          setTotalDocsCount(data.total ?? data.items.length);
+          const total = data.total ?? data.items.length;
+          setFilteredDocsCount(total);
+          if (sourceFilter === 'all') {
+            setTotalDocsCount(total);
+          }
           setRealDocs(data.items.map((d: any) => ({
-            id: d.id, name: d.name,
+            id: d.id,
+            name: d.originalName || d.name,
             type: d.type ?? 'other',
             size: d.size ? `${Math.round(d.size / 1024)} KB` : '—',
             uploadedAt: d.createdAt ? new Date(d.createdAt).toLocaleDateString() : '—',
             status: d.status ?? 'indexed',
-            source: 'Upload',
+            source: d.source ?? 'Upload',
+            connectorType: d.connectorType ?? undefined,
           })));
         }
       })
       .catch(() => {})
       .finally(() => setLoadingDocs(false));
-  }, [status, session?.user?.email]);
+  }, [status, session?.user?.email, activeSourceFilter]);
 
-  // Real-time sync simulation: syncing connectors poll every 8s
   useEffect(() => {
-    const interval = setInterval(() => {
-      setConnectors(prev => prev.map(c => {
-        if (c.status === 'syncing') {
-          return { ...c, status: 'synced', lastSync: 'Just now', docs: c.docs + Math.floor(Math.random() * 5) + 1 };
-        }
-        if (c.status === 'synced' && Math.random() < 0.1) {
-          return { ...c, lastSync: `${Math.floor(Math.random() * 5) + 1} min ago` };
-        }
-        return c;
-      }));
-    }, 8000);
-    return () => clearInterval(interval);
-  }, []);
+    fetchDocs();
+  }, [status, session?.user?.email, activeSourceFilter]);
 
-  const handleConnect = useCallback((id: string, _fields: Record<string, string>) => {
+  // Auto-refresh while documents are still processing so status flips to indexed
+  // without requiring a manual refresh.
+  useEffect(() => {
+    if (status !== 'authenticated') return;
+    const hasProcessingDocs = realDocs.some(d => d.status === 'processing');
+    if (!hasProcessingDocs) return;
+
+    const interval = setInterval(() => {
+      fetchDocs(activeSourceFilter);
+    }, 4000);
+
+    return () => clearInterval(interval);
+  }, [status, realDocs, activeSourceFilter, fetchDocs]);
+
+  // Load persisted connector statuses from backend
+  useEffect(() => {
+    if (status !== 'authenticated') return;
+    if (connectorsLoaded && connectorsRefreshKey === 0) return;
+    authFetch('/api/backend/knowledge/connectors', {}, (session as any)?.accessToken, getUser())
+      .then(r => r.ok ? r.json() : null)
+      .then((data: Array<{ id: string; type: string; name: string; status: string; documentCount: number; lastSyncAt: string | null }> | null) => {
+        if (!data?.length) return;
+        // Map backend status → frontend ConnectorStatus
+        const statusMap: Record<string, ConnectorStatus> = {
+          connected: 'synced', syncing: 'syncing', error: 'error', disconnected: 'disconnected',
+        };
+        const idsByType: Record<string, string> = {};
+        data.forEach(d => {
+          idsByType[d.type] = d.id;
+        });
+        setConnectorBackendIds(idsByType);
+        setConnectors(prev => prev.map(c => {
+          const saved = data.find(d => CONNECTOR_TYPE_TO_NAME[d.type] === c.name);
+          if (!saved) return c;
+          return {
+            ...c,
+            status: statusMap[saved.status] ?? 'disconnected',
+            docs: saved.documentCount,
+            lastSync: saved.lastSyncAt ? new Date(saved.lastSyncAt).toLocaleString() : 'Synced',
+          };
+        }));
+        setConnectorsLoaded(true);
+      })
+      .catch(() => {});
+  }, [status, session?.user?.email, connectorsRefreshKey]);
+
+  // Keep connector counts/status fresh while long-running sync jobs complete.
+  useEffect(() => {
+    if (status !== 'authenticated') return;
+    const interval = setInterval(() => {
+      setConnectorsRefreshKey(k => k + 1);
+    }, 10000);
+    return () => clearInterval(interval);
+  }, [status]);
+
+  // Poll backend for connector status updates while any connector is syncing
+  useEffect(() => {
+    const hasSyncing = connectors.some(c => c.status === 'syncing');
+    if (!hasSyncing) return;
+    const interval = setInterval(() => {
+      setConnectorsRefreshKey(k => k + 1);
+    }, 5000);
+    return () => clearInterval(interval);
+  }, [connectors]);
+
+  const startGoogleOAuth = useCallback(async (connectorType: string) => {
+    try {
+      // Replace localhost with 127.0.0.1 so Chrome doesn't upgrade to HTTPS
+      const rawOrigin = window.location.origin;
+      const normalizedOrigin = rawOrigin.replace(/^https?:\/\/localhost(:\d+)?/, (_, port) => `http://127.0.0.1${port ?? ''}`);
+      const baseOrigin = encodeURIComponent(normalizedOrigin);
+      const res = await authFetch(
+        `/api/backend/knowledge/connectors/oauth/google/start?connector_type=${connectorType}&base_origin=${baseOrigin}`,
+        {},
+        (session as any)?.accessToken,
+        getUser(),
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: `Failed (${res.status})` }));
+        throw new Error(err.detail || 'Failed to get OAuth URL');
+      }
+      const data = await res.json() as { url: string };
+      window.location.href = data.url;
+    } catch (err: any) {
+      console.error('OAuth start failed:', err);
+      const label = connectorType === 'google_drive' ? 'Google Drive' : 'Gmail';
+      alert(`${label} OAuth failed: ${err.message || 'Unknown error'}. Check that Google OAuth credentials are configured.`);
+    }
+  }, [session]);
+
+  // Connector types that have a real backend sync implementation
+  const SYNCABLE_CONNECTORS = new Set(['google_drive', 'gmail', 'github', 'figma', 'web_crawler', 'slack', 'notion']);
+
+  const handleConnect = useCallback((id: string, fields: Record<string, string>) => {
+    const connector = connectors.find(c => c.id === id);
+    if (!connector) return;
+    const connectorType = CONNECTOR_NAME_TO_TYPE[connector.name] ?? connector.name.toLowerCase().replace(/\s+/g, '_');
+    let connectorConfig: Record<string, string> = fields;
+
+    if (connectorType === 'github') {
+      connectorConfig = {
+        ...fields,
+        accessToken: fields.access_token ?? fields.accessToken ?? '',
+        repoUrl: fields.repo_url ?? fields.repoUrl ?? '',
+        org_or_user: fields.org_or_user ?? '',
+        repos: fields.repos ?? '',
+      };
+    } else if (connectorType === 'slack') {
+      // Backend reads `access_token`; the modal field is `bot_token`
+      connectorConfig = {
+        ...fields,
+        access_token: fields.bot_token ?? fields.access_token ?? '',
+      };
+    } else if (connectorType === 'notion') {
+      // Backend reads `access_token`; the modal field is `integration_token`
+      connectorConfig = {
+        ...fields,
+        access_token: fields.integration_token ?? fields.access_token ?? '',
+      };
+    }
+
+    // Google Drive and Gmail use real OAuth redirect
+    if (connectorType === 'google_drive' || connectorType === 'gmail') {
+      void startGoogleOAuth(connectorType);
+      return;
+    }
+
+    // Only connectors with real sync implementations
+    if (!SYNCABLE_CONNECTORS.has(connectorType)) {
+      alert(`${connector.name} sync is not yet implemented. Coming soon!`);
+      return;
+    }
+
+    // Optimistically update UI to "syncing"
     setConnectors(prev => prev.map(c =>
       c.id === id ? { ...c, status: 'syncing', lastSync: 'Syncing...' } : c
     ));
-  }, []);
+
+    authFetch('/api/backend/knowledge/connectors', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: connectorType, name: connector.name, config: connectorConfig }),
+    }, (session as any)?.accessToken, getUser())
+      .then(() => setTimeout(() => setConnectorsRefreshKey(k => k + 1), 3000))
+      .catch(() => {
+        setConnectors(prev => prev.map(c =>
+          c.id === id ? { ...c, status: 'error', lastSync: 'Sync failed' } : c
+        ));
+      });
+  }, [connectors, session]);
+
+  const handleReconnect = useCallback(async (connector: Connector) => {
+    const connectorType = CONNECTOR_NAME_TO_TYPE[connector.name] ?? connector.name.toLowerCase().replace(/\s+/g, '_');
+
+    // OAuth connectors: re-run OAuth flow
+    if (connectorType === 'google_drive' || connectorType === 'gmail') {
+      void startGoogleOAuth(connectorType);
+      return;
+    }
+
+    // Non-syncable connectors: open config modal instead
+    if (!SYNCABLE_CONNECTORS.has(connectorType)) {
+      setSelectedConnector(connector);
+      return;
+    }
+
+    // Token-based connectors always open the modal on reconnect so credentials
+    // can be confirmed/updated before re-syncing (avoids "token required" errors
+    // if the stored config is stale or was created before config was persisted)
+    const TOKEN_BASED = new Set(['github', 'figma', 'web_crawler', 'slack', 'notion']);
+    if (TOKEN_BASED.has(connectorType)) {
+      setSelectedConnector(connector);
+      return;
+    }
+
+    const backendConnectorId = connectorBackendIds[connectorType];
+    if (!backendConnectorId) {
+      // No backend record yet — open config modal to collect credentials
+      setSelectedConnector(connector);
+      return;
+    }
+
+    setConnectors(prev => prev.map(c =>
+      c.id === connector.id ? { ...c, status: 'syncing', lastSync: 'Syncing...' } : c
+    ));
+
+    try {
+      const res = await authFetch(
+        `/api/backend/knowledge/connectors/${backendConnectorId}/sync`,
+        { method: 'POST' },
+        (session as any)?.accessToken,
+        getUser(),
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `Sync failed (${res.status})`);
+      }
+      // Poll for completion
+      setTimeout(() => setConnectorsRefreshKey(k => k + 1), 5000);
+      setTimeout(() => setConnectorsRefreshKey(k => k + 1), 15000);
+      setTimeout(() => setConnectorsRefreshKey(k => k + 1), 30000);
+    } catch (err: any) {
+      console.error('Reconnect failed:', err);
+      setConnectors(prev => prev.map(c =>
+        c.id === connector.id ? { ...c, status: 'error', lastSync: err.message ?? 'Sync failed' } : c
+      ));
+    } finally {
+      setTimeout(() => setConnectorsRefreshKey(k => k + 1), 2000);
+    }
+  }, [connectorBackendIds, session, startGoogleOAuth]);
 
   const uploadFiles = async (files: File[]) => {
     if (!files.length) return;
@@ -756,39 +1025,63 @@ export default function KnowledgeBasePage() {
     names.forEach(n => { statusMap[n] = 'uploading'; });
     setUploadStatus({ ...statusMap });
 
-    await Promise.all(files.map(async (file) => {
-      try {
-        const formData = new FormData();
-        formData.append('files', file);
-        const res = await authFetch('/api/backend/knowledge/documents/upload',
-          { method: 'POST', body: formData },
-          (session as any)?.accessToken, getUser(),
-        );
-        statusMap[file.name] = res.ok ? 'done' : 'error';
+    const addDocToList = (doc: any) => {
+      if (!doc) return;
+      setRealDocs(prev => [{
+        id: doc.id, name: doc.name, type: doc.type ?? 'other',
+        size: doc.size ? `${Math.round(doc.size / 1024)} KB` : '—',
+        uploadedAt: new Date().toLocaleDateString(),
+        status: 'processing', source: 'Upload',
+      }, ...prev]);
+      setTotalDocsCount(prev => prev + 1);
+    };
+
+    const { uploadedNames, failedNames } = await uploadKnowledgeFiles({
+      files,
+      accessToken: (session as any)?.accessToken,
+      user: getUser(),
+      onFileUploaded: (fileName, body) => {
+        statusMap[fileName] = 'done';
         setUploadStatus({ ...statusMap });
-        if (res.ok) {
-          const docs = await res.json();
-          const doc = Array.isArray(docs) ? docs[0] : docs;
-          if (doc) {
-            setRealDocs(prev => [{
-              id: doc.id, name: doc.name, type: doc.type ?? 'other',
-              size: doc.size ? `${Math.round(doc.size / 1024)} KB` : '—',
-              uploadedAt: new Date().toLocaleDateString(),
-              status: 'processing', source: 'Upload',
-            }, ...prev]);
-            setTotalDocsCount(prev => prev + 1);
-          }
-        }
-      } catch {
-        statusMap[file.name] = 'error';
-        setUploadStatus({ ...statusMap });
-      }
-    }));
+        const docs = Array.isArray(body) ? body[0] : body;
+        addDocToList(docs);
+      },
+    });
+    failedNames.forEach((fileName) => {
+      statusMap[fileName] = 'error';
+    });
+    uploadedNames.forEach((fileName) => {
+      statusMap[fileName] = 'done';
+    });
+    setUploadStatus({ ...statusMap });
+    if (failedNames.length > 0) {
+      alert(`Failed to upload: ${failedNames.join(', ')}`);
+    }
+    // Re-sync list from backend after uploads complete to replace optimistic
+    // processing rows with real indexing status.
+    fetchDocs(activeSourceFilter);
     setTimeout(() => { setUploadingFiles([]); setUploadStatus({}); }, 3000);
   };
 
+  const { isDragging: isPageDragging, bind } = useGlobalFileDrop({
+    onFiles: async (files) => {
+      setIsDragging(false);
+      await uploadFiles(files);
+    },
+  });
+
   return (
-    <div className="min-h-full bg-surface-50 dark:bg-gray-950 p-6 space-y-6">
+    <div
+      className="relative min-h-full bg-surface-50 dark:bg-gray-950 p-6 space-y-6"
+      {...bind}
+    >
+      <GlobalFileDropOverlay
+        active={isPageDragging || uploadingFiles.length > 0}
+        title={uploadingFiles.length > 0 ? `Uploading ${uploadingFiles.length} file(s)...` : 'Drop files anywhere to upload'}
+        description="Files are indexed automatically in your knowledge base"
+        tone="indigo"
+      />
+
       {/* Header */}
       <div className="flex items-start justify-between">
         <div>
@@ -800,7 +1093,7 @@ export default function KnowledgeBasePage() {
         <div className="flex items-center gap-2">
           <button
             onClick={() => setShowConnectorsPanel(true)}
-            className="flex items-center gap-2 rounded-lg border border-surface-300 dark:border-gray-700 bg-surface-100 dark:bg-gray-800 px-4 py-2 text-sm font-medium text-surface-600 dark:text-gray-300 hover:bg-surface-200 dark:hover:bg-gray-700 transition-colors"
+            className="flex items-center gap-2 rounded-lg border border-surface-300 dark:border-gray-700 bg-surface-100 dark:bg-gray-800 px-4 py-2 text-sm font-medium text-surface-600 dark:text-gray-300 hover:bg-surface-200 dark:hover:bg-surface-200 dark:bg-gray-700 transition-colors"
           >
             <Plug className="h-4 w-4" />
             Connectors
@@ -888,10 +1181,13 @@ export default function KnowledgeBasePage() {
         </div>
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           {connectors.map(connector => (
-            <button
+            <div
               key={connector.id}
+              role="button"
+              tabIndex={0}
               onClick={() => setSelectedConnector(connector)}
-              className={`rounded-2xl border bg-white dark:bg-gray-900 p-4 text-left transition-all hover:scale-[1.02] hover:shadow-lg ${
+              onKeyDown={e => e.key === 'Enter' && setSelectedConnector(connector)}
+              className={`cursor-pointer rounded-2xl border bg-white dark:bg-gray-900 p-4 text-left transition-all hover:scale-[1.02] hover:shadow-lg ${
                 connector.status === 'disconnected'
                   ? 'border-surface-200 dark:border-gray-800 opacity-70 hover:opacity-100 hover:border-indigo-500/50'
                   : connector.status === 'synced'
@@ -919,22 +1215,68 @@ export default function KnowledgeBasePage() {
                 </p>
               )}
               <p className="text-[10px] text-surface-600 dark:text-gray-600 mt-1">{connector.lastSync}</p>
-            </button>
+              {connector.status !== 'disconnected' && (
+                <button
+                  onClick={e => {
+                    e.stopPropagation();
+                    void handleReconnect(connector);
+                  }}
+                  className="mt-2 w-full flex items-center justify-center gap-1 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/40 text-indigo-400 text-[10px] font-medium py-1 transition-colors"
+                >
+                  <RefreshCw className="h-2.5 w-2.5" />Reconnect
+                </button>
+              )}
+            </div>
           ))}
         </div>
       </div>
 
-      {/* Recent Documents */}
+      {/* Synced Documents */}
       <div>
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex items-center justify-between mb-3">
           <h2 className="text-base font-semibold text-surface-900 dark:text-white flex items-center gap-2">
             <Layers className="h-4.5 w-4.5 text-surface-500 dark:text-gray-400" />
-            Recent Documents
+            Synced Documents
+            <span className="text-xs font-normal text-surface-400 dark:text-gray-500">({filteredDocsCount.toLocaleString()})</span>
           </h2>
-          <button className="flex items-center gap-1 text-sm text-indigo-400 hover:text-indigo-300 transition-colors">
-            View all <ChevronRight className="h-3.5 w-3.5" />
+          <button
+            onClick={() => fetchDocs(activeSourceFilter)}
+            className="flex items-center gap-1 text-sm text-indigo-400 hover:text-indigo-300 transition-colors"
+          >
+            <RefreshCw className="h-3.5 w-3.5" /> Refresh
           </button>
         </div>
+
+        {/* Source filter tabs */}
+        <div className="flex items-center gap-1.5 mb-3 flex-wrap">
+          {(['all', 'upload', 'google_drive', 'gmail', 'github', 'confluence', 'notion', 'slack', 'jira', 'salesforce'] as const).map(f => {
+            const labels: Record<string, string> = {
+              all: 'All', upload: 'Uploads', google_drive: 'Google Drive',
+              gmail: 'Gmail', github: 'GitHub', confluence: 'Confluence',
+              notion: 'Notion', slack: 'Slack', jira: 'Jira', salesforce: 'Salesforce',
+            };
+            const isActive = activeSourceFilter === f;
+            // Only show connector tabs if that connector is connected
+            const connectorNameMap: Record<string, string> = { google_drive: 'Google Drive', gmail: 'Gmail', github: 'GitHub', confluence: 'Confluence', notion: 'Notion', slack: 'Slack', jira: 'Jira', salesforce: 'Salesforce' };
+            const connectorName = connectorNameMap[f];
+            const isConnected = !connectorName || connectors.some(c => c.name === connectorName && c.status !== 'disconnected');
+            if (!isConnected) return null;
+            return (
+              <button
+                key={f}
+                onClick={() => setActiveSourceFilter(f)}
+                className={`px-3 py-1 rounded-full text-xs font-medium transition-colors ${
+                  isActive
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-surface-100 dark:bg-gray-800 text-surface-500 dark:text-gray-400 hover:bg-surface-200 dark:hover:bg-gray-700'
+                }`}
+              >
+                {labels[f]}
+              </button>
+            );
+          })}
+        </div>
+
         <div className="rounded-2xl border border-surface-200 dark:border-gray-800 bg-white dark:bg-gray-900 overflow-hidden">
           <table className="w-full text-sm">
             <thead>
@@ -942,7 +1284,7 @@ export default function KnowledgeBasePage() {
                 <th className="text-left px-5 py-3 text-xs font-semibold text-surface-400 dark:text-gray-500 uppercase tracking-wider">Name</th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-surface-400 dark:text-gray-500 uppercase tracking-wider hidden sm:table-cell">Size</th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-surface-400 dark:text-gray-500 uppercase tracking-wider hidden md:table-cell">Source</th>
-                <th className="text-left px-4 py-3 text-xs font-semibold text-surface-400 dark:text-gray-500 uppercase tracking-wider hidden lg:table-cell">Uploaded</th>
+                <th className="text-left px-4 py-3 text-xs font-semibold text-surface-400 dark:text-gray-500 uppercase tracking-wider hidden lg:table-cell">Synced</th>
                 <th className="text-left px-4 py-3 text-xs font-semibold text-surface-400 dark:text-gray-500 uppercase tracking-wider">Status</th>
                 <th className="px-4 py-3" />
               </tr>
@@ -954,24 +1296,32 @@ export default function KnowledgeBasePage() {
                 </td></tr>
               ) : realDocs.length === 0 ? (
                 <tr><td colSpan={6} className="px-5 py-10 text-center text-surface-400 dark:text-gray-500 text-sm">
-                  No documents yet. Upload a file above to get started.
+                  {activeSourceFilter === 'all'
+                    ? 'No documents yet. Upload a file or connect a source above.'
+                    : `No documents from ${activeSourceFilter === 'upload' ? 'manual uploads' : activeSourceFilter.replace('_', ' ')} yet.`}
                 </td></tr>
               ) : realDocs.map(doc => {
-                const docType = (doc.type in FILE_ICONS ? doc.type : 'other') as Document['type'];
+                const knownTypes = Object.keys(FILE_ICONS);
+                const docType = (knownTypes.includes(doc.type) ? doc.type : 'other') as keyof typeof FILE_ICONS;
                 const docStatus = (doc.status in STATUS_CONFIG ? doc.status : 'indexed') as Document['status'];
-                const Icon = FILE_ICONS[docType];
+                const Icon = FILE_ICONS[docType] as React.ComponentType<{ className?: string }>;
                 const statusCfg = STATUS_CONFIG[docStatus];
                 const StatusIcon = statusCfg.icon;
+                const sourceColor = SOURCE_COLORS[doc.source] ?? 'text-surface-400 dark:text-gray-500 bg-surface-100 dark:bg-gray-800';
                 return (
-                  <tr key={doc.id} className="hover:bg-surface-100 dark:hover:bg-gray-800/50 transition-colors group">
+                  <tr key={doc.id} className="hover:bg-surface-100 dark:hover:bg-surface-100/50 dark:bg-gray-800/50 transition-colors group">
                     <td className="px-5 py-3.5">
                       <div className="flex items-center gap-3">
                         <Icon className={`h-4 w-4 flex-shrink-0 ${FILE_COLORS[docType]}`} />
-                        <span className="text-surface-700 dark:text-gray-200 font-medium truncate max-w-[200px]">{doc.name}</span>
+                        <span className="text-surface-700 dark:text-gray-200 font-medium truncate max-w-[240px]" title={doc.name}>{doc.name}</span>
                       </div>
                     </td>
                     <td className="px-4 py-3.5 text-surface-400 dark:text-gray-500 text-xs hidden sm:table-cell">{doc.size}</td>
-                    <td className="px-4 py-3.5 text-surface-400 dark:text-gray-500 text-xs hidden md:table-cell">{doc.source}</td>
+                    <td className="px-4 py-3.5 hidden md:table-cell">
+                      <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium ${sourceColor}`}>
+                        {doc.source}
+                      </span>
+                    </td>
                     <td className="px-4 py-3.5 text-surface-400 dark:text-gray-500 text-xs hidden lg:table-cell">{doc.uploadedAt}</td>
                     <td className="px-4 py-3.5">
                       <span className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full ${statusCfg.color}`}>
@@ -981,10 +1331,10 @@ export default function KnowledgeBasePage() {
                     </td>
                     <td className="px-4 py-3.5">
                       <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                        <button className="rounded p-1 text-surface-400 dark:text-gray-500 hover:text-surface-600 dark:hover:text-gray-300 hover:bg-surface-200 dark:hover:bg-gray-700 transition-colors">
+                        <button className="rounded p-1 text-surface-400 dark:text-gray-500 hover:text-surface-600 dark:hover:text-surface-700 dark:text-gray-300 hover:bg-surface-200 dark:hover:bg-surface-200 dark:bg-gray-700 transition-colors">
                           <RefreshCw className="h-3.5 w-3.5" />
                         </button>
-                        <button className="rounded p-1 text-surface-400 dark:text-gray-500 hover:text-red-400 hover:bg-surface-200 dark:hover:bg-gray-700 transition-colors">
+                        <button className="rounded p-1 text-surface-400 dark:text-gray-500 hover:text-red-400 hover:bg-surface-200 dark:hover:bg-surface-200 dark:bg-gray-700 transition-colors">
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </div>
@@ -1015,5 +1365,13 @@ export default function KnowledgeBasePage() {
         />
       )}
     </div>
+  );
+}
+
+export default function KnowledgeBasePage() {
+  return (
+    <Suspense fallback={<div className="flex h-full items-center justify-center"><div className="h-8 w-8 animate-spin rounded-full border-4 border-brand-500 border-t-transparent" /></div>}>
+      <KnowledgeBasePageInner />
+    </Suspense>
   );
 }

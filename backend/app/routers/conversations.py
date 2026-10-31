@@ -11,7 +11,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.dependencies import get_current_user, get_db
+from app.dependencies import get_current_user, get_db, check_query_limit
 from app.models.conversation import Conversation, Message, MessageRole
 from app.models.user import User
 from app.schemas.chat import (
@@ -24,6 +24,7 @@ from app.schemas.chat import (
     SendMessageRequest,
     UpdateConversationRequest,
 )
+from app.config import settings
 from app.services import ai_service
 
 logger = logging.getLogger(__name__)
@@ -167,7 +168,7 @@ async def list_messages(
 async def stream_messages(
     conversation_id: uuid.UUID,
     body: SendMessageRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(check_query_limit),
     db: AsyncSession = Depends(get_db),
 ):
     conv = await _get_user_conversation(conversation_id, current_user.id, db)
@@ -206,6 +207,7 @@ async def stream_messages(
     history.append(user_msg)
 
     model = body.model or conv.model or "claude-sonnet-4-6"
+    force_web_search = bool(body.useWebSearch) or ((body.sourceFilter or "").strip().lower() == "web")
 
     async def event_generator() -> AsyncGenerator[str, None]:
         try:
@@ -217,7 +219,10 @@ async def stream_messages(
                 user_message_content=body.content,
                 system_prompt=body.systemPrompt,
                 images=body.images,
+                attachment_ids=body.attachmentIds,
                 user_id=current_user.id,
+                use_web_search=force_web_search,
+                source_filter=body.sourceFilter,
             ):
                 yield f"data: {json.dumps(chunk)}\n\n"
         except Exception as e:
@@ -317,7 +322,8 @@ async def share_conversation(
         conv.updated_at = datetime.now(timezone.utc)
         await db.flush()
 
-    share_url = f"http://localhost:3001/shared/{conv.share_token}"
+    frontend_url = settings.FRONTEND_URL or "http://localhost:3001"
+    share_url = f"{frontend_url}/shared/{conv.share_token}"
     return {"shareUrl": share_url}
 
 

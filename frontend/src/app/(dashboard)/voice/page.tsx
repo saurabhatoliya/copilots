@@ -17,6 +17,44 @@ import {
   BookOpen,
 } from 'lucide-react';
 
+// Web Speech API types (not in standard TS lib)
+interface SpeechRecognitionAlternative {
+  readonly transcript: string;
+  readonly confidence: number;
+}
+interface SpeechRecognitionResult {
+  readonly isFinal: boolean;
+  readonly length: number;
+  item(index: number): SpeechRecognitionAlternative;
+  [index: number]: SpeechRecognitionAlternative;
+}
+interface SpeechRecognitionResultList {
+  readonly length: number;
+  item(index: number): SpeechRecognitionResult;
+  [index: number]: SpeechRecognitionResult;
+}
+interface SpeechRecognitionEvent extends Event {
+  readonly resultIndex: number;
+  readonly results: SpeechRecognitionResultList;
+}
+interface SpeechRecognitionErrorEvent extends Event {
+  readonly error: string;
+  readonly message: string;
+}
+interface SpeechRecognition extends EventTarget {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  maxAlternatives: number;
+  onstart: ((this: SpeechRecognition, ev: Event) => void) | null;
+  onend: ((this: SpeechRecognition, ev: Event) => void) | null;
+  onresult: ((this: SpeechRecognition, ev: SpeechRecognitionEvent) => void) | null;
+  onerror: ((this: SpeechRecognition, ev: SpeechRecognitionErrorEvent) => void) | null;
+  start(): void;
+  stop(): void;
+  abort(): void;
+}
+
 type VoiceState = 'idle' | 'listening' | 'processing' | 'speaking';
 
 const LANGUAGES = ['English (US)', 'English (UK)', 'Spanish', 'French', 'German', 'Japanese', 'Portuguese'];
@@ -30,7 +68,7 @@ const STATE_LABELS: Record<VoiceState, string> = {
 };
 
 const STATE_COLORS: Record<VoiceState, string> = {
-  idle: 'bg-surface-100 dark:bg-gray-800 hover:bg-surface-200 dark:hover:bg-gray-700 border-surface-300 dark:border-gray-700',
+  idle: 'bg-surface-100 dark:bg-gray-800 hover:bg-surface-200 dark:hover:bg-surface-200 dark:bg-gray-700 border-surface-300 dark:border-gray-700',
   listening: 'bg-red-600 hover:bg-red-700 border-red-500 shadow-lg shadow-red-500/30',
   processing: 'bg-indigo-600 border-indigo-500 shadow-lg shadow-indigo-500/30',
   speaking: 'bg-violet-600 border-violet-500 shadow-lg shadow-violet-500/30',
@@ -64,7 +102,7 @@ interface HistoryItem {
   time: string;
 }
 
-interface KBDoc { id: string; name: string; type: string; wordCount: number; pageCount: number; uploadedAt: string }
+interface KBDoc { id: string; name: string; original_name?: string; type: string; wordCount: number; pageCount: number; uploadedAt: string }
 
 export default function VoicePage() {
   const { data: session, status } = useSession();
@@ -103,11 +141,6 @@ export default function VoicePage() {
       .finally(() => setKbLoading(false));
   }, [status, session?.user?.email]);
 
-  const getAuthHeader = useCallback((): Record<string, string> => {
-    const token = getToken() || '';
-    return token ? { Authorization: `Bearer ${token}` } : {};
-  }, [session]);
-
   const speak = useCallback((text: string) => {
     if (isMuted || !('speechSynthesis' in window)) return;
     window.speechSynthesis.cancel();
@@ -123,11 +156,77 @@ export default function VoicePage() {
     setVoiceState('processing');
     setError('');
     try {
-      const res = await fetch('/api/backend/voice/ask', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
-        body: JSON.stringify({ question }),
-      });
+      const normalized = question.toLowerCase();
+      const isRecentUploadedDocQuery =
+        /(recent|latest|last)/.test(normalized) &&
+        /(upload|uploaded)/.test(normalized) &&
+        /(document|file)/.test(normalized);
+
+      // Deterministic local path for "recent uploaded document" questions to
+      // avoid generic or inaccurate model responses.
+      if (isRecentUploadedDocQuery) {
+        const docsRes = await authFetch(
+          '/api/backend/knowledge/documents?pageSize=1&source=upload',
+          {},
+          getToken(),
+          getUser(),
+        );
+
+        if (docsRes.ok) {
+          const docsData = await docsRes.json();
+          const latest = docsData?.items?.[0];
+          if (latest) {
+            let summary = '';
+            const chunksRes = await authFetch(
+              `/api/backend/knowledge/documents/${latest.id}/chunks?pageSize=1`,
+              {},
+              getToken(),
+              getUser(),
+            );
+            if (chunksRes.ok) {
+              const chunksData = await chunksRes.json();
+              const firstChunk = chunksData?.items?.[0]?.content || '';
+              if (firstChunk) {
+                summary = firstChunk.slice(0, 320).trim();
+                if (firstChunk.length > 320) summary += '...';
+              }
+            }
+
+            const answer = summary
+              ? `Your most recent uploaded document is ${latest.originalName || latest.name}. Here is a quick summary: ${summary}`
+              : `Your most recent uploaded document is ${latest.originalName || latest.name}. I could not extract a preview snippet yet.`;
+
+            const sources: Source[] = [{
+              documentName: latest.originalName || latest.name,
+              documentType: latest.type || 'unknown',
+              chunkText: summary || 'No preview available',
+            }];
+
+            setAiResponse(answer);
+            setLastSources(sources);
+            setHistory(prev => [{
+              id: Date.now().toString(),
+              question,
+              answer,
+              sources,
+              time: new Date().toLocaleTimeString(),
+            }, ...prev.slice(0, 9)]);
+            speak(answer);
+            return;
+          }
+        }
+      }
+
+      const res = await authFetch(
+        '/api/backend/voice/ask',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ question }),
+        },
+        getToken(),
+        getUser(),
+      );
       if (!res.ok) throw new Error('Ask failed');
       const data = await res.json();
       const answer = data.answer || 'No response';
@@ -146,7 +245,7 @@ export default function VoicePage() {
       setError('Failed to get AI response. Please try again.');
       setVoiceState('idle');
     }
-  }, [getAuthHeader, speak]);
+  }, [speak, session?.user?.email, session?.user?.name]);
 
   const LANG_CODES: Record<string, string> = {
     'English (US)': 'en-US',
@@ -160,6 +259,12 @@ export default function VoicePage() {
 
   const startRecording = useCallback(async () => {
     setError('');
+
+    // Stop any previous recognition instance to prevent "aborted" errors
+    if (recognitionRef.current) {
+      try { recognitionRef.current.abort(); } catch {}
+      recognitionRef.current = null;
+    }
 
     // ── Web Speech API path ─────────────────────────────────────────────────
     if ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window) {
@@ -190,13 +295,16 @@ export default function VoicePage() {
         let interimText = '';
         for (let i = e.resultIndex; i < e.results.length; i++) {
           const result = e.results[i];
+          if (!result) continue;
           // Pick the alternative with highest confidence
-          let bestText = result[0].transcript;
-          let bestConf = result[0].confidence ?? 0;
+          const first = result.item(0);
+          let bestText = first?.transcript ?? '';
+          let bestConf = first?.confidence ?? 0;
           for (let a = 1; a < result.length; a++) {
-            if ((result[a].confidence ?? 0) > bestConf) {
-              bestConf = result[a].confidence ?? 0;
-              bestText = result[a].transcript;
+            const alt = result.item(a);
+            if ((alt?.confidence ?? 0) > bestConf) {
+              bestConf = alt?.confidence ?? 0;
+              bestText = alt?.transcript ?? bestText;
             }
           }
 
@@ -228,6 +336,12 @@ export default function VoicePage() {
 
       recognition.onerror = (e: SpeechRecognitionErrorEvent) => {
         if (silenceTimer) clearTimeout(silenceTimer);
+        if (e.error === 'aborted') {
+          // "aborted" is transient — usually caused by a duplicate instance
+          // or browser cancellation. Don't show an error; just reset state.
+          setVoiceState('idle');
+          return;
+        }
         if (e.error === 'no-speech') {
           setError('No speech detected. Make sure your microphone is working.');
         } else if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
@@ -274,11 +388,15 @@ export default function VoicePage() {
         form.append('audio', blob, `recording.${ext}`);
         setVoiceState('processing');
         try {
-          const res = await fetch('/api/backend/voice/transcribe', {
-            method: 'POST',
-            headers: getAuthHeader(),
-            body: form,
-          });
+          const res = await authFetch(
+            '/api/backend/voice/transcribe',
+            {
+              method: 'POST',
+              body: form,
+            },
+            getToken(),
+            getUser(),
+          );
           if (!res.ok) throw new Error('Transcription failed');
           const data = await res.json();
           const text = (data.text || '').trim();
@@ -301,7 +419,7 @@ export default function VoicePage() {
       setError('Microphone access denied. Please allow microphone access in browser settings.');
       setVoiceState('idle');
     }
-  }, [selectedLanguage, askBackend, getAuthHeader]);
+  }, [selectedLanguage, askBackend, session?.user?.email, session?.user?.name]);
 
   const handleMicClick = async () => {
     if (voiceState === 'speaking') {
@@ -348,7 +466,7 @@ export default function VoicePage() {
         </div>
         <button
           onClick={() => setShowSettings(!showSettings)}
-          className="flex items-center gap-2 rounded-lg border border-surface-300 dark:border-gray-700 bg-surface-100 dark:bg-gray-800 px-4 py-2 text-sm font-medium text-surface-600 dark:text-gray-300 hover:bg-surface-200 dark:hover:bg-gray-700 transition-colors"
+          className="flex items-center gap-2 rounded-lg border border-surface-300 dark:border-gray-700 bg-surface-100 dark:bg-gray-800 px-4 py-2 text-sm font-medium text-surface-600 dark:text-gray-300 hover:bg-surface-200 dark:hover:bg-surface-200 dark:bg-gray-700 transition-colors"
         >
           <Settings className="h-4 w-4" />
           Settings
@@ -425,7 +543,7 @@ export default function VoicePage() {
                   )}
                 </div>
                 <p className="text-sm text-surface-900 dark:text-white min-h-[1.25rem]">
-                  {transcript || <span className="text-gray-500 italic">Waiting for speech…</span>}
+                  {transcript || <span className="text-surface-500 dark:text-gray-500 italic">Waiting for speech…</span>}
                 </p>
               </div>
             )}
@@ -443,8 +561,8 @@ export default function VoicePage() {
                           <FileText className="w-3 h-3 text-indigo-400 flex-shrink-0 mt-0.5" />
                           <div>
                             <span className="text-xs text-indigo-300 font-medium">{s.documentName}</span>
-                            <span className="text-xs text-gray-500 ml-1">({s.documentType})</span>
-                            <p className="text-xs text-gray-500 mt-0.5 line-clamp-2">{s.chunkText}</p>
+                            <span className="text-xs text-surface-500 dark:text-gray-500 ml-1">({s.documentType})</span>
+                            <p className="text-xs text-surface-500 dark:text-gray-500 mt-0.5 line-clamp-2">{s.chunkText}</p>
                           </div>
                         </div>
                       ))}
@@ -457,7 +575,7 @@ export default function VoicePage() {
             <div className="mt-4 flex justify-center gap-3">
               <button
                 onClick={() => setIsMuted(!isMuted)}
-                className="flex items-center gap-2 rounded-lg border border-surface-300 dark:border-gray-700 bg-surface-100 dark:bg-gray-800 px-3 py-2 text-xs text-surface-500 dark:text-gray-400 hover:bg-surface-200 dark:hover:bg-gray-700"
+                className="flex items-center gap-2 rounded-lg border border-surface-300 dark:border-gray-700 bg-surface-100 dark:bg-gray-800 px-3 py-2 text-xs text-surface-500 dark:text-gray-400 hover:bg-surface-200 dark:hover:bg-surface-200 dark:bg-gray-700"
               >
                 {isMuted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
                 {isMuted ? 'Unmute' : 'Mute'}
@@ -483,7 +601,7 @@ export default function VoicePage() {
                   key={q}
                   onClick={() => { setTranscript(q); askBackend(q); }}
                   disabled={isActive}
-                  className="flex items-center justify-between w-full rounded-lg border border-surface-300 dark:border-gray-700 bg-surface-100 dark:bg-gray-800 px-4 py-3 text-left text-sm text-surface-600 dark:text-gray-300 hover:bg-surface-200 dark:hover:bg-gray-700 disabled:opacity-50 transition-colors"
+                  className="flex items-center justify-between w-full rounded-lg border border-surface-300 dark:border-gray-700 bg-surface-100 dark:bg-gray-800 px-4 py-3 text-left text-sm text-surface-600 dark:text-gray-300 hover:bg-surface-200 dark:hover:bg-surface-200 dark:bg-gray-700 disabled:opacity-50 transition-colors"
                 >
                   <span>{q}</span>
                   <ChevronRight className="h-4 w-4 text-surface-400 dark:text-gray-500 flex-shrink-0" />
@@ -501,11 +619,11 @@ export default function VoicePage() {
               <BookOpen className="h-4 w-4 text-indigo-400" />
               <h3 className="text-sm font-semibold text-surface-900 dark:text-white">
                 Knowledge Base
-                {!kbLoading && <span className="ml-1 text-gray-500 font-normal">({kbDocs.length})</span>}
+                {!kbLoading && <span className="ml-1 text-surface-500 dark:text-gray-500 font-normal">({kbDocs.length})</span>}
               </h3>
             </div>
             {kbLoading ? (
-              <div className="flex items-center gap-2 py-4 text-xs text-gray-500">
+              <div className="flex items-center gap-2 py-4 text-xs text-surface-500 dark:text-gray-500">
                 <Loader2 className="h-3 w-3 animate-spin" /> Loading…
               </div>
             ) : kbDocs.length === 0 ? (
@@ -519,7 +637,7 @@ export default function VoicePage() {
                     <FileText className="h-3 w-3 text-indigo-400 flex-shrink-0 mt-0.5" />
                     <div className="min-w-0">
                       <p className="text-xs text-surface-800 dark:text-gray-200 truncate font-medium">{doc.name || doc.original_name}</p>
-                      <p className="text-xs text-gray-500">
+                      <p className="text-xs text-surface-500 dark:text-gray-500">
                         {doc.type?.toUpperCase()}
                         {doc.wordCount > 0 && ` · ${doc.wordCount} words`}
                         {doc.pageCount > 0 && ` · ${doc.pageCount}p`}
@@ -528,7 +646,7 @@ export default function VoicePage() {
                   </div>
                 ))}
                 {kbDocs.length > 20 && (
-                  <p className="text-xs text-gray-500 text-center pt-1">+{kbDocs.length - 20} more</p>
+                  <p className="text-xs text-surface-500 dark:text-gray-500 text-center pt-1">+{kbDocs.length - 20} more</p>
                 )}
               </div>
             )}

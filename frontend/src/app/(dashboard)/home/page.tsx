@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
+import { authFetch } from '@/lib/api/token';
 import {
   MessageSquare,
   FileText,
@@ -61,19 +62,18 @@ export default function HomePage() {
   const [loading, setLoading] = useState(true);
 
   const firstName = session?.user?.name?.split(' ')[0] ?? 'there';
-  const hour = new Date().getHours();
-  const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+  const [greeting, setGreeting] = useState('Good morning');
+  useEffect(() => {
+    const hour = new Date().getHours();
+    setGreeting(hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening');
+  }, []);
 
   useEffect(() => {
     if (status === 'loading') return; // session not resolved yet
+    if (status !== 'authenticated') { setLoading(false); return; }
     const token = (session as any)?.accessToken;
-    if (!token) {
-      setLoading(false);
-      return;
-    }
-    fetch('/api/backend/analytics/home-stats', {
-      headers: { Authorization: `Bearer ${token}` },
-    })
+    const user = { email: session?.user?.email, name: session?.user?.name, image: session?.user?.image };
+    authFetch('/api/backend/analytics/home-stats', {}, token, user)
       .then(r => r.ok ? r.json() : null)
       .then(data => { if (data) setStats(data); })
       .catch(() => {})
@@ -90,7 +90,7 @@ export default function HomePage() {
       color: 'text-brand-600 dark:text-brand-400 bg-brand-50 dark:bg-brand-950',
     },
     {
-      label: 'Documents Indexed',
+      label: 'Total Documents',
       value: loading ? '—' : (stats?.totalDocuments ?? 0).toLocaleString(),
       change: 'Total in knowledge base',
       trend: 'neutral',
@@ -212,8 +212,8 @@ export default function HomePage() {
           ) : (
             <ul className="divide-y divide-surface-100 dark:divide-surface-700/50">
               {stats.recentActivity.map((item, i) => {
-                const cfg = ACTIVITY_ICONS[item.type] ?? ACTIVITY_ICONS['chat'];
-                const Icon = cfg.icon;
+                const cfg = ACTIVITY_ICONS[item.type] ?? ACTIVITY_ICONS['chat']!;
+                const Icon = cfg!.icon;
                 return (
                   <li key={i} className="flex items-start gap-3 px-5 py-3.5 hover:bg-surface-50 dark:hover:bg-surface-800/50 transition-colors">
                     <div className={`mt-0.5 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg ${cfg.color}`}>

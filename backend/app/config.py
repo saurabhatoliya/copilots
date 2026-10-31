@@ -32,7 +32,16 @@ class Settings(BaseSettings):
     ANTHROPIC_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
     TAVILY_API_KEY: str = ""
-    GOOGLE_API_KEY: str = ""
+    GOOGLE_API_KEY: str = ""          # Google Custom Search API key
+    GOOGLE_CSE_ID: str = ""           # Google Custom Search Engine ID (cx parameter)
+
+    # Vector search (Pinecone)
+    PINECONE_API_KEY: str = ""
+    PINECONE_INDEX_NAME: str = "knowledgeforge"
+    PINECONE_CLOUD: str = "aws"
+    PINECONE_REGION: str = "us-east-1"
+    PINECONE_EMBEDDING_MODEL: str = "text-embedding-3-small"
+    PINECONE_EMBEDDING_DIMENSION: int = 1536
 
     # Stripe billing
     STRIPE_SECRET_KEY: str = ""
@@ -41,6 +50,8 @@ class Settings(BaseSettings):
     STRIPE_PRO_PRICE_ID: str = ""
 
     # Connector OAuth
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
     GITHUB_CLIENT_ID: str = ""
     GITHUB_CLIENT_SECRET: str = ""
     SLACK_CLIENT_ID: str = ""
@@ -53,8 +64,27 @@ class Settings(BaseSettings):
     UPLOAD_DIR: str = "uploads"
     MAX_UPLOAD_SIZE_MB: int = 50
 
-    # CORS
+    # AWS S3 (optional — falls back to local disk if not set)
+    AWS_S3_BUCKET: str = ""
+    AWS_S3_REGION: str = "ap-south-1"
+    AWS_ACCESS_KEY_ID: str = ""
+    AWS_SECRET_ACCESS_KEY: str = ""
+
+    # CORS — comma-separated list of allowed origins, or JSON array string
+    # In production set: CORS_ORIGINS=https://app.knowledgeforge.ai
     CORS_ORIGINS: List[str] = ["http://localhost:3000", "http://localhost:3001", "http://localhost:3002"]
+    # Convenience: add a single frontend URL without overriding the full list
+    FRONTEND_URL: str = ""
+    # Backend's own public URL (used for WebSocket URLs returned to clients)
+    BACKEND_URL: str = "http://localhost:8000"
+
+    # Email / SMTP
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USER: str = ""
+    SMTP_PASSWORD: str = ""
+    FROM_EMAIL: str = "noreply@knowledgeforge.ai"
+    FROM_NAME: str = "KnowledgeForge"
 
     # App
     APP_VERSION: str = "1.0.0"
@@ -71,6 +101,24 @@ class Settings(BaseSettings):
         return v
 
     @property
+    def effective_cors_origins(self) -> List[str]:
+        """Merge CORS_ORIGINS list with FRONTEND_URL if set."""
+        origins = list(self.CORS_ORIGINS)
+        if self.FRONTEND_URL and self.FRONTEND_URL not in origins:
+            origins.append(self.FRONTEND_URL)
+        return origins
+
+    @property
+    def has_smtp(self) -> bool:
+        return bool(self.SMTP_HOST and self.SMTP_USER and self.SMTP_PASSWORD)
+
+    @property
+    def has_s3(self) -> bool:
+        # On ECS/EC2 with IAM roles, explicit keys are not needed — boto3 uses instance metadata.
+        # Only require the bucket name.
+        return bool(self.AWS_S3_BUCKET)
+
+    @property
     def has_stripe(self) -> bool:
         return bool(self.STRIPE_SECRET_KEY and self.STRIPE_SECRET_KEY.startswith("sk_"))
 
@@ -85,6 +133,14 @@ class Settings(BaseSettings):
     @property
     def has_google_key(self) -> bool:
         return bool(self.GOOGLE_API_KEY and self.GOOGLE_API_KEY.strip())
+
+    @property
+    def has_google_search(self) -> bool:
+        """True only when both the API key and CSE ID are configured."""
+        return bool(
+            self.GOOGLE_API_KEY and self.GOOGLE_API_KEY.strip()
+            and self.GOOGLE_CSE_ID and self.GOOGLE_CSE_ID.strip()
+        )
 
     @property
     def max_upload_size_bytes(self) -> int:

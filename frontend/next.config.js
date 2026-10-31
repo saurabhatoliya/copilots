@@ -1,14 +1,10 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  output: 'standalone',
   typescript: {
     ignoreBuildErrors: true,
   },
   eslint: {
     ignoreDuringBuilds: true,
-  },
-  experimental: {
-    serverComponentsExternalPackages: ['sharp'],
   },
   images: {
     remotePatterns: [
@@ -60,6 +56,15 @@ const nextConfig = {
       {
         source: '/api/backend/:path*',
         destination: `${process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8001'}/:path*`,
+      },
+    ];
+  },
+  async redirects() {
+    return [
+      {
+        source: '/knowledge/documents',
+        destination: '/knowledge-base',
+        permanent: false,
       },
     ];
   },

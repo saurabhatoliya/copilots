@@ -1,6 +1,7 @@
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,11 +20,36 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+async def _run_migrations() -> None:
+    """Run Alembic migrations synchronously inside a thread so async loop is not blocked."""
+    import asyncio
+    from alembic.config import Config
+    from alembic import command
+
+    def _upgrade():
+        backend_root = Path(__file__).resolve().parents[1]
+        alembic_cfg = Config(str(backend_root / "alembic.ini"))
+        command.upgrade(alembic_cfg, "head")
+
+    loop = asyncio.get_event_loop()
+    await loop.run_in_executor(None, _upgrade)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Startup and shutdown events."""
     logger.info("Starting KnowledgeForge API...")
-    await init_db()
+
+    # Run Alembic migrations — non-fatal if DB is unreachable at startup
+    try:
+        await _run_migrations()
+        logger.info("Alembic migrations applied successfully.")
+    except Exception as exc:
+        logger.warning(f"Alembic migration failed: {exc}")
+        try:
+            await init_db()
+        except Exception as exc2:
+            logger.warning(f"init_db also failed (DB may be unreachable): {exc2}")
 
     # ── Auto-seed demo + admin users (idempotent) ──────────────────────────
     try:
@@ -94,7 +120,7 @@ app = FastAPI(
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS,
+    allow_origins=settings.effective_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -128,6 +154,59 @@ async def health():
         "version": settings.APP_VERSION,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
+
+
+@app.get("/health/ready", tags=["Health"])
+async def health_ready():
+    """Readiness probe — checks database and Redis connectivity.
+    Returns 200 only when the app is ready to serve traffic.
+    Used by ECS health checks and load balancer target group probes.
+    """
+    from fastapi import HTTPException
+    from sqlalchemy import text
+    from app.database import AsyncSessionLocal
+
+    checks: dict = {}
+    healthy = True
+
+    # ── PostgreSQL check ───────────────────────────────────────────────────────
+    try:
+        async with AsyncSessionLocal() as session:
+            await session.execute(text("SELECT 1"))
+        checks["database"] = "ok"
+    except Exception as exc:
+        checks["database"] = f"error: {exc}"
+        healthy = False
+
+    # ── Redis check ────────────────────────────────────────────────────────────
+    try:
+        import redis.asyncio as aioredis
+        client = aioredis.from_url(settings.REDIS_URL, socket_connect_timeout=2)
+        await client.ping()
+        await client.aclose()
+        checks["redis"] = "ok"
+    except Exception as exc:
+        checks["redis"] = f"error: {exc}"
+        # Redis is non-critical — degrade gracefully but still report
+        checks["redis_required"] = False
+
+    status_code = 200 if healthy else 503
+    body = {
+        "status": "ready" if healthy else "degraded",
+        "version": settings.APP_VERSION,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "checks": checks,
+    }
+
+    if not healthy:
+        raise HTTPException(status_code=503, detail=body)
+    return body
+
+
+@app.get("/health/live", tags=["Health"])
+async def health_live():
+    """Liveness probe — lightweight check that the process is alive."""
+    return {"status": "alive", "timestamp": datetime.now(timezone.utc).isoformat()}
 
 
 @app.get("/", tags=["Health"])

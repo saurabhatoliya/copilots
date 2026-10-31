@@ -9,7 +9,6 @@ import {
   Mic,
   Video,
   BookOpen,
-  Search,
   Workflow,
   Bot,
   BarChart3,
@@ -21,11 +20,9 @@ import {
   Zap,
   Shield,
   Key,
-  Upload,
   FolderOpen,
   Globe,
   Calendar,
-  FileText,
   Lightbulb,
   ClipboardList,
   Beaker,
@@ -60,11 +57,8 @@ const NAV_GROUPS: NavGroup[] = [
     label: 'Knowledge',
     items: [
       { label: 'Knowledge Base', href: '/knowledge-base', icon: BookOpen },
-      { label: 'Documents', href: '/knowledge/documents', icon: FileText },
       { label: 'Collections', href: '/knowledge/collections', icon: FolderOpen },
-      { label: 'Upload', href: '/knowledge/upload', icon: Upload },
       { label: 'Crawlers', href: '/knowledge/crawlers', icon: Globe },
-      { label: 'Search', href: '/search', icon: Search },
       { label: 'Video Library', href: '/video', icon: Video },
     ],
   },
@@ -106,7 +100,7 @@ function NavLink({ item, collapsed }: { item: NavItem; collapsed: boolean }) {
   const isActive =
     item.href === '/home'
       ? pathname === '/home'
-      : pathname.startsWith(item.href);
+      : pathname?.startsWith(item.href) ?? false;
 
   return (
     <Link
